@@ -75,6 +75,8 @@ textarea{resize:vertical;min-height:96px}
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="config.js"></script>
 </head>
 <body>
 <header class="top">
@@ -92,7 +94,7 @@ textarea{resize:vertical;min-height:96px}
 <section id="vLogin" class="band">
   <form class="card login" id="fLogin">
     <h2>Մուտք համակարգ</h2>
-    <label for="lu">Օգտանուն</label><input id="lu" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+    <label for="lu">Օգտանուն կամ էլ. փոստ</label><input id="lu" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required>
     <label for="lp">Գաղտնաբառ</label><input id="lp" type="password" autocomplete="current-password" autocapitalize="off" required>
     <div class="err" id="lErr"></div>
     <button type="submit" style="width:100%;margin-top:6px">Մուտք</button>
@@ -162,54 +164,73 @@ textarea{resize:vertical;min-height:96px}
 
 <script>
 {
-const USERS={admin:{p:["admin"],role:"admin",name:"ԵԵԿ-ի ադմինիստրատոր"},user:{p:["112","user112","user 112"],role:"user",name:"Պարեկային ծառայություն"}};
 /* Կայքի հասցեն, որը գրվում է QR կոդում։ Սեփական դոմենի դեպքում փոխեք միայն այս տողը։ */
 const SITE="https://pclilit115.github.io/TaxiBasa/";
+const CFG=window.TAXIBASA_CONFIG||{};
 const $=id=>document.getElementById(id);
 const hashNum=()=>{const m=String(location.hash||"").match(/^#lic-(\d{1,6})$/i);return m?m[1]:null};
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-let role=null,db=null,list=[],unsub=null,loaded=false;
-const today=()=>new Date().toISOString().slice(0,10);
-const plus2m=d=>{const x=new Date(d);x.setMonth(x.getMonth()+2);return x.toISOString().slice(0,10)};
+let role=null,list=[],loaded=false,chan=null;
+const ymd=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+const today=()=>ymd(new Date());
+const plus2m=d=>{const x=new Date(d+"T12:00:00");x.setMonth(x.getMonth()+2);return ymd(x)};
 const fmt=d=>d?d.split("-").reverse().join("."):"";
 const norm=s=>String(s||"").toUpperCase().replace(/\s|-/g,"").replace(/^ԵԵԿ/,"");
 function status(l){if(l.status==="revoked")return[l.auto?"Ժամկետը լրացել է":"Չեղարկված","s-bad",false];if(l.to<today())return["Ժամկետանց","s-warn",false];if(l.from>today())return["Դեռ չի գործում","s-warn",false];return["Գործող","s-ok",true]}
+const errText=e=>e&&e.code==="23505"?"Այս մեքենան (պետհամարանիշ կամ VIN) արդեն ունի գործող լիցենզիա։":(e&&e.message?" ("+e.message+")":"");
 
-/* storage: shared db when available, otherwise this browser */
-const LS="taxi-lic-v1";
-function lsLoad(){try{return JSON.parse(localStorage.getItem(LS)||"[]")}catch(e){return[]}}
-function lsSave(){try{localStorage.setItem(LS,JSON.stringify(list))}catch(e){}}
-async function connect(){
-  try{db=await claude.use("db")}catch(e){db=null}
-  if(!db){list=lsLoad();loaded=true;setTimeout(autoRevoke,0);$("dbNote").textContent="Ընդհանուր տվյալների բազան հասանելի չէ։ Տվյալները պահվում են միայն այս բրաուզերում։";render();return}
-  $("dbNote").textContent="Տվյալները պահվում են ընդհանուր բազայում և հասանելի են համակարգ մուտք գործած բոլոր օգտատերերին։";
-  const t=setTimeout(()=>{$("dbNote").textContent="Բազան չի պատասխանում։ Փորձեք թարմացնել էջը։"},10000);
-  unsub=db.collection("licenses").onSnapshot(s=>{clearTimeout(t);loaded=true;list=s.docs.map(d=>({id:d.id,...d.data()}));render();autoRevoke();if(pendingHash&&role==="admin"){pendingHash=false;openFromHash()}if(role==="user"&&$("cNum").value)check()},e=>{clearTimeout(t);$("dbNote").textContent="Բազայի սխալ։"+(e&&e.message?" ("+e.message+")":"")})
+/* Supabase */
+const sb=(CFG.supabaseUrl&&CFG.supabaseAnonKey&&window.supabase)?window.supabase.createClient(CFG.supabaseUrl,CFG.supabaseAnonKey):null;
+const fromRow=r=>({id:r.id,seq:r.seq,num:r.num,driver:r.driver,model:r.model,plate:r.plate,vin:r.vin,from:r.valid_from,to:r.valid_to,
+  status:r.status,auto:r.auto_revoked,revokedAt:r.revoked_at,revokeReason:r.revoke_reason,createdAt:r.created_at});
+const toRow=l=>({driver:l.driver,model:l.model,plate:l.plate,vin:l.vin,valid_from:l.from,valid_to:l.to,
+  status:l.status,auto_revoked:!!l.auto,revoked_at:l.revokedAt||null,revoke_reason:l.revokeReason||null});
+async function loadAll(){
+  const{data,error}=await sb.from("licenses").select("*").order("seq",{ascending:false});
+  if(error){$("dbNote").textContent="Բազայի սխալ։"+errText(error);return}
+  list=data.map(fromRow);loaded=true;render();
+  if(pendingHash){pendingHash=false;openFromHash()}
+}
+function watch(){
+  if(chan)return;
+  chan=sb.channel("licenses").on("postgres_changes",{event:"*",schema:"public",table:"licenses"},()=>{if(role==="admin")loadAll();else if(role==="user"&&$("cNum").value)check()}).subscribe();
 }
 async function save(l){
-  if(db){await db.collection("licenses").doc(l.id).set(l)}
-  else{const i=list.findIndex(x=>x.id===l.id);i<0?list.push(l):list[i]=l;lsSave();render()}
+  const q=l.id?sb.from("licenses").update(toRow(l)).eq("id",l.id):sb.from("licenses").insert(toRow(l));
+  const{data,error}=await q.select().single();
+  if(error)throw error;
+  const n=fromRow(data),i=list.findIndex(x=>x.id===n.id);i<0?list.unshift(n):list[i]=n;render();return n;
 }
 
 /* login */
-function enter(r){
-  role=r;try{sessionStorage.setItem("role",r)}catch(e){}
+async function enter(){
+  const{data:{user}}=await sb.auth.getUser();if(!user)return false;
+  const{data,error}=await sb.from("staff").select("role,name").eq("user_id",user.id).maybeSingle();
+  if(error||!data){await sb.auth.signOut();$("lErr").textContent="Այս հաշիվը համակարգից օգտվելու իրավունք չունի։";return false}
+  role=data.role==="admin"?"admin":"user";
   $("vLogin").classList.add("hidden");$("who").classList.remove("hidden");
-  $("whoName").textContent=r==="admin"?USERS.admin.name:USERS.user.name;
-  $(r==="admin"?"vAdmin":"vUser").classList.remove("hidden");
-  if(r==="admin"){$("fFrom").value=today();$("fTo").value=plus2m(today())}
-  render();openFromHash();autoRevoke();
+  $("whoName").textContent=data.name||(role==="admin"?"ԵԵԿ-ի ադմինիստրատոր":"Պարեկային ծառայություն");
+  $(role==="admin"?"vAdmin":"vUser").classList.remove("hidden");
+  watch();
+  if(role==="admin"){$("fFrom").value=today();$("fTo").value=plus2m(today());$("dbNote").textContent="Տվյալները պահվում են ընդհանուր բազայում և հասանելի են համակարգ մուտք գործած բոլոր օգտատերերին։";await autoRevoke();await loadAll()}
+  else loaded=true;
+  openFromHash();return true;
 }
 function openFromHash(){const n=hashNum();if(!n||!role)return;const num="ԵԵԿ-"+n.padStart(4,"0");
   if(role==="user"){$("cNum").value=num;check()}
   else{const l=list.find(x=>x.seq===+n);if(l)show(l);else pendingHash=true}}
 let pendingHash=false;
 window.addEventListener("hashchange",openFromHash);
-$("fLogin").addEventListener("submit",e=>{e.preventDefault();const u=USERS[$("lu").value.trim().toLowerCase()];
-  if(!u||!u.p.includes($("lp").value.trim().toLowerCase())){$("lErr").textContent="Սխալ օգտանուն կամ գաղտնաբառ։";return}
-  $("lErr").textContent="";$("lp").value="";enter(u.role)});
-$("logout").addEventListener("click",()=>{try{sessionStorage.removeItem("role")}catch(e){}role=null;
-  ["vAdmin","vUser","who"].forEach(i=>$(i).classList.add("hidden"));$("vLogin").classList.remove("hidden");$("cRes").innerHTML="";$("cNum").value=""});
+$("fLogin").addEventListener("submit",async e=>{e.preventDefault();
+  if(!sb){$("lErr").textContent="Տվյալների բազան կարգավորված չէ (config.js)։";return}
+  let u=$("lu").value.trim().toLowerCase();if(!u.includes("@")&&CFG.loginDomain)u+="@"+CFG.loginDomain;
+  const btn=e.submitter;if(btn)btn.disabled=true;$("lErr").textContent="";
+  const{error}=await sb.auth.signInWithPassword({email:u,password:$("lp").value});
+  if(btn)btn.disabled=false;
+  if(error){$("lErr").textContent=error.status===400?"Սխալ օգտանուն կամ գաղտնաբառ։":"Մուտքը չհաջողվեց։"+errText(error);return}
+  $("lp").value="";enter()});
+$("logout").addEventListener("click",async()=>{if(sb)await sb.auth.signOut();if(chan){sb.removeChannel(chan);chan=null}role=null;list=[];loaded=false;
+  ["vAdmin","vUser","who"].forEach(i=>$(i).classList.add("hidden"));$("vLogin").classList.remove("hidden");$("cRes").innerHTML="";$("cNum").value="";$("rows").innerHTML=""});
 
 /* license card */
 function card(l,withQr){
@@ -234,15 +255,12 @@ $("fNew").addEventListener("submit",async e=>{e.preventDefault();if(role!=="admi
   const vin=$("fVin").value.trim().toUpperCase(),plate=$("fPlate").value.trim().toUpperCase().replace(/\s/g,"");
   if(!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)){$("nErr").textContent="VIN-ը պետք է բաղկացած լինի 17 նիշից (լատինատառ և թվանշաններ, առանց I, O, Q տառերի)։";return}
   if($("fTo").value<=$("fFrom").value){$("nErr").textContent="Ավարտի ամսաթիվը պետք է լինի տրամադրման ամսաթվից հետո։";return}
-  const dup=list.find(x=>status(x)[2]&&(x.plate===plate||x.vin===vin));
+  const dup=list.find(x=>x.status==="active"&&(x.plate===plate||x.vin===vin));
   if(dup){$("nErr").textContent=`Այս մեքենան արդեն ունի գործող լիցենզիա՝ ${dup.num}։`;return}
-  const seq=list.reduce((m,x)=>Math.max(m,x.seq||0),0)+1;
-  const l={id:"L"+String(seq).padStart(4,"0")+"-"+Date.now().toString(36),seq,num:"ԵԵԿ-"+String(seq).padStart(4,"0"),
-    driver:$("fDriver").value.trim(),model:$("fModel").value.trim(),plate,vin,from:$("fFrom").value,to:$("fTo").value,
-    status:"active",createdAt:new Date().toISOString()};
+  const l={driver:$("fDriver").value.trim(),model:$("fModel").value.trim(),plate,vin,from:$("fFrom").value,to:$("fTo").value,status:"active"};
   $("bIssue").disabled=true;$("nErr").textContent="";
-  try{await save(l);show(l);["fDriver","fModel","fPlate","fVin"].forEach(i=>$(i).value="");$("fFrom").value=today();$("fTo").value=plus2m(today())}
-  catch(err){$("nErr").textContent="Չհաջողվեց պահպանել։"+(err&&err.message?" ("+err.message+")":"")}
+  try{const n=await save(l);show(n);["fDriver","fModel","fPlate","fVin"].forEach(i=>$(i).value="");$("fFrom").value=today();$("fTo").value=plus2m(today())}
+  catch(err){$("nErr").textContent=err&&err.code==="23505"?errText(err):"Չհաջողվեց պահպանել։"+errText(err)}
   $("bIssue").disabled=false});
 
 /* admin: table */
@@ -257,7 +275,7 @@ function render(){
    <td><div class="acts"><button class="ghost" data-a="view" data-id="${esc(l.id)}">Դիտել</button>${l.status==="revoked"
      ?`<button class="green" data-a="restore" data-id="${esc(l.id)}">Վերականգնել</button>`
      :`<button class="red" data-a="revoke" data-id="${esc(l.id)}">Չեղարկել</button>`}</div></td></tr>`}).join("")
-   :`<tr><td colspan="8" class="empty">${list.length?"Ոչինչ չի գտնվել։":"Լիցենզիաներ դեռ չկան։ Տրամադրեք առաջինը վերևի ձևաթղթով։"}</td></tr>`;
+   :`<tr><td colspan="8" class="empty">${!loaded?"Տվյալները բեռնվում են…":list.length?"Ոչինչ չի գտնվել։":"Լիցենզիաներ դեռ չկան։ Տրամադրեք առաջինը վերևի ձևաթղթով։"}</td></tr>`;
 }
 $("q").addEventListener("input",render);
 let revId=null;
@@ -272,7 +290,7 @@ $("fRev").addEventListener("submit",async e=>{e.preventDefault();if(role!=="admi
   const l=list.find(x=>x.id===revId);if(!l){closeRev();return}
   $("rOk").disabled=true;
   try{await save({...l,status:"revoked",revokedAt:today(),revokeReason:why,auto:false});closeRev()}
-  catch(err){$("rErr").textContent="Չհաջողվեց պահպանել։"+(err&&err.message?" ("+err.message+")":"")}
+  catch(err){$("rErr").textContent="Չհաջողվեց պահպանել։"+errText(err)}
   $("rOk").disabled=false});
 $("rows").addEventListener("click",async e=>{const b=e.target.closest("button");if(!b||role!=="admin")return;
   const l=list.find(x=>x.id===b.dataset.id);if(!l)return;
@@ -281,20 +299,24 @@ $("rows").addEventListener("click",async e=>{const b=e.target.closest("button");
   b.disabled=true;
   const n={...l,status:"active",revokedAt:null,revokeReason:null,auto:false};
   if(n.to<today()){n.from=today();n.to=plus2m(today())}
-  try{await save(n)}catch(err){$("dbNote").textContent="Չհաջողվեց պահպանել։"+(err&&err.message?" ("+err.message+")":"");render()}});
+  try{await save(n)}catch(err){$("dbNote").textContent=err&&err.code==="23505"?errText(err):"Չհաջողվեց պահպանել։"+errText(err);render()}});
 
-/* auto-revoke expired licenses (runs while the admin has the page open) */
-const autoBusy=new Set();
-async function autoRevoke(){if(role!=="admin"||!loaded)return;const t=today();
-  for(const l of list){if(l.status!=="revoked"&&l.to<t&&!autoBusy.has(l.id)){autoBusy.add(l.id);
-    try{await save({...l,status:"revoked",revokedAt:t,revokeReason:"Ավտոմատ չեղարկում՝ գործողության ժամկետը լրացել է։",auto:true})}catch(e){}autoBusy.delete(l.id)}}}
+/* auto-revoke expired licenses on the server (also runs nightly if pg_cron is enabled) */
+async function autoRevoke(){if(role!=="admin")return;try{const{data}=await sb.rpc("revoke_expired");if(data>0&&loaded)await loadAll()}catch(e){}}
 setInterval(autoRevoke,60*60*1000);
 
-/* patrol: check */
-function check(){
-  if(!loaded){$("cRes").className="result";$("cRes").innerHTML=`<p class="note">Տվյալները բեռնվում են…</p>`;return}
+/* patrol: check — asks the database for one license only */
+let checkNo=0;
+async function check(){
   const raw=$("cNum").value.trim();const um=raw.match(/lic-(\d+)/i);const q=um?um[1].replace(/^0+/,""):norm(raw.split("|")[0]).replace(/^EEK/,"").replace(/^0+/,"");
-  const l=list.find(x=>norm(x.num).replace(/^0+/,"")===q);
+  const my=++checkNo;let l=null;
+  if(/^\d{1,9}$/.test(q)){
+    $("cRes").className="result";$("cRes").innerHTML=`<p class="note">Ստուգվում է…</p>`;
+    const{data,error}=await sb.from("licenses").select("*").eq("seq",+q).maybeSingle();
+    if(my!==checkNo)return;
+    if(error){$("cRes").innerHTML=`<p class="err">Բազայի սխալ։${esc(errText(error))} Փորձեք նորից։</p>`;return}
+    l=data&&fromRow(data);
+  }
   if(!l){$("cRes").className="result bad";$("cRes").innerHTML=`<div class="lic"><span class="stamp s-bad">Չի գտնվել</span><p style="margin:10px 0 0">«${esc(raw)}» համարով լիցենզիա ռեեստրում չկա։ Լիցենզիան համարվում է չգործող։</p></div>`;return}
   const[,,ok]=status(l);$("cRes").className="result "+(ok?"ok":"bad");
   $("cRes").innerHTML=card(l,false)+`<p class="note">${ok?"Ավտոբուսային գծով երթևեկելը թույլատրվում է։":"Լիցենզիան չի գործում։ Կիրառվում է տուգանք։"} Համեմատեք պետհամարանիշը և VIN-ը մեքենայի տվյալների հետ։</p>`;
@@ -302,8 +324,8 @@ function check(){
 $("fCheck").addEventListener("submit",e=>{e.preventDefault();check()});
 
 if(hashNum())$("lErr").outerHTML=`<div class="err" id="lErr"></div><p class="note" style="margin:0">QR կոդ՝ լիցենզիա ԵԵԿ-${esc(hashNum().padStart(4,"0"))}։ Մուտքից հետո տվյալները կբացվեն անմիջապես։</p>`;
-try{const r=sessionStorage.getItem("role");if(r==="admin"||r==="user")enter(r)}catch(e){}
-connect();
+if(!sb)$("lErr").textContent="Տվյալների բազան կարգավորված չէ։ Լրացրեք config.js ֆայլը (տե՛ս README)։";
+else enter();
 }
 </script>
 </body>
