@@ -62,6 +62,8 @@ td.n{font-weight:700;white-space:nowrap}td.d{white-space:nowrap}
 .hidden{display:none!important}
 .logo{height:52px;width:auto}
 .logo[hidden]{display:none}
+.sim{color:inherit;font-size:14px;font-weight:500;text-decoration:none;border:1px solid var(--line);border-radius:9px;padding:9px 14px;min-height:44px;display:inline-flex;align-items:center;background:var(--paper)}
+.sim:hover{border-color:var(--blue)}
 .modal{position:fixed;inset:0;background:rgba(14,51,85,.35);display:grid;place-items:center;padding:16px;z-index:10}
 .modal .card{width:min(520px,100%)}
 textarea{resize:vertical;min-height:96px}
@@ -85,7 +87,10 @@ textarea{resize:vertical;min-height:96px}
   <div><h1>Տաքսու լիցենզիաների ռեեստր</h1><small>Ավտոբուսային գծերով երթևեկելու թույլտվություն · ԵԵԿ – ՆԳՆ</small></div>
   <img class="logo" alt="" data-src="logo-right.png" hidden>
   </div>
+  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+  <a class="sim" href="https://pclilit115.github.io/Yerevantrafic/" target="_blank" rel="noopener">Երթևեկության 3D սիմուլյացիա ↗</a>
   <div id="who" class="hidden" style="display:flex;gap:10px;align-items:center"><span id="whoName"></span><button class="ghost" id="logout">Ելք</button></div>
+  </div>
 </header>
 
 <!-- LOGIN -->
